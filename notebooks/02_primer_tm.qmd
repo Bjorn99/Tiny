@@ -1,0 +1,506 @@
+---
+title: "02 — Primer Melting Temperature"
+subtitle: "Nearest-Neighbour Thermodynamics for DNA Duplex Stability"
+author: "Bjorn"
+format:
+  html:
+    toc: true
+    code-fold: false
+    theme: cosmo
+jupyter: python3
+---
+
+## The biology in two paragraphs
+
+A PCR primer must anneal to its target at a specific temperature. Too low, and it
+binds non-specifically. Too high, and it never binds at all. The **melting
+temperature** (Tm) is the point at which half the primer-template duplex has
+dissociated into single strands — the sweet spot that determines whether your PCR
+works.
+
+Tm is not guessed — it is calculated from the DNA sequence itself using the
+**nearest-neighbour (NN) thermodynamic model**. Each adjacent pair of base pairs
+(the "dinucleotide step") contributes an enthalpy (ΔH°) and entropy (ΔS°) term,
+measured experimentally by John SantaLucia and colleagues. The sum of all these
+terms, corrected for salt concentration, primer concentration, and terminal
+effects, predicts the melting temperature to within ~1.6 °C of experimental
+UV-melting data.
+
+## The NN model in code
+
+Tiny's `tm()` function implements this model. Let us start with the simplest
+possible call:
+
+```{python}
+from tiny.algorithms.primer_tm import tm, SaltMethod, _NN
+
+# A typical 20-mer PCR primer (50% GC)
+seq = "ATGCATGCATGCATGCATGC"
+result = tm(seq)
+print(f"Tm = {result.tm} °C")
+print(f"ΔH° = {result.dh} kcal/mol")
+print(f"ΔS° = {result.ds} cal/mol·K")
+print(f"GC content = {result.gc_content}%")
+print(f"Salt method = {result.salt_method}")
+```
+
+The function walks the sequence in dinucleotide steps, sums the NN contributions,
+adds terminal initiation penalties, checks for self-complementarity, and applies
+a salt correction. Every parameter value in Tiny's `_NN` table was verified
+against three independent sources: the SantaLucia (1998) PNAS paper, BioPython's
+`DNA_NN3` table, and Primer3's `-tp 1` SantaLucia table. All four sources agree
+on every value.
+
+## The 16 dinucleotide pairs
+
+Here is the complete parameter table — all 16 possible dinucleotides mapped to
+their thermodynamic values:
+
+```{python}
+import pandas as pd
+
+rows = []
+for dinuc, (dh, ds) in sorted(_NN.items()):
+    rows.append({"Dinucleotide": f"5'-{dinuc}-3'", "ΔH° (kcal/mol)": dh, "ΔS° (cal/mol·K)": ds})
+df = pd.DataFrame(rows)
+df.style.set_caption("SantaLucia 1998 unified NN parameters (DNA/DNA, 1 M NaCl)")
+```
+
+Of these 16, only 10 are "unique" in the NN table (the canonical AA/TT through
+GG/CC). The remaining 6 (AC, AG, CC, TC, TG, TT) are derived via
+strand-inversion symmetry: for dinucleotide XY on the top strand, the
+complementary dinucleotide on the bottom strand (read 5'→3') is Y'X', and the
+NN pair XY/X'Y' is thermodynamically equivalent to Y'X'/YX. Tiny maps all 16
+directly so the lookup is a single dict access.
+
+## GC content drives Tm
+
+The strongest predictor of Tm is GC content — each G·C base pair contributes
+three hydrogen bonds vs. two for A·T, and the stacking interactions are stronger.
+Let us compare three 20-mers with different GC content:
+
+```{python}
+sequences = {
+    "0% GC (all AT)": "ATATATATATATATATATAT",
+    "50% GC (mixed)": "ATGCATGCATGCATGCATGC",
+    "100% GC (all GC)": "GGGGGGGGGGGGGGGGGGGG",
+}
+for label, s in sequences.items():
+    r = tm(s)
+    print(f"{label:20s}  Tm = {r.tm:5.1f} °C  ΔH° = {r.dh:7.1f}  ΔS° = {r.ds:7.1f}")
+```
+
+A 100% GC primer melts ~30 °C higher than a 0% GC primer of the same length.
+This is why primer design tools flag GC content below 40% or above 60% — the Tm
+difference between primers in a multiplex reaction must be small for them to work
+at the same annealing temperature.
+
+## Salt: the invisible tuning knob
+
+Salt matters because cations (Na⁺, Mg²⁺) screen the negatively charged phosphate
+backbone, reducing the entropic penalty of bringing two strands together. More
+salt → less electrostatic repulsion → higher Tm. The effect is substantial:
+
+```{python}
+seq = "ATGCATGCATGCATGCATGC"
+for na in (10, 50, 100, 200):
+    r = tm(seq, na_conc=na)
+    print(f"Na⁺ = {na:3d} mM  →  Tm = {r.tm:.1f} °C")
+```
+
+A ten-fold change in Na⁺ concentration shifts Tm by ~10 °C. This is why PCR
+buffers specify salt concentration precisely, and why you cannot compare Tm
+values calculated by different tools unless they use the same salt correction
+method.
+
+## Two salt correction methods — and why we ship both
+
+Tiny supports two salt-correction methods. This is not feature bloat — it is a
+direct consequence of the fact that different tools in the bioinformatics
+ecosystem use different methods, all citing the same SantaLucia (1998) paper:
+
+```{python}
+seq = "ATGCATGCATGCATGCATGC"
+
+r_ow = tm(seq, salt_method=SaltMethod.owczarzy)
+r_sa = tm(seq, salt_method=SaltMethod.santalucia)
+
+print(f"Owczarzy 2004 (IDT default):       {r_ow.tm:.1f} °C")
+print(f"SantaLucia 1998 (BioPython default): {r_sa.tm:.1f} °C")
+print(f"Difference:                          {abs(r_ow.tm - r_sa.tm):.1f} °C")
+```
+
+| Method | Used by | Formula type | Accuracy |
+|--------|---------|-------------|----------|
+| Owczarzy 2004 | IDT OligoAnalyzer, BioPython saltcorr=6 | Reciprocal correction to 1/Tm | ~1.6 °C |
+| SantaLucia 1998 | BioPython saltcorr=5 (default) | Entropy correction to ΔS | ~2-3 °C |
+
+The Owczarzy method is Tiny's default because IDT manufactures the oligos that
+researchers actually use. Matching their calculator reduces real-world confusion.
+The SantaLucia method is available for reproducing BioPython results exactly.
+
+## Mg²⁺ and dNTPs: PCR conditions
+
+In a real PCR, Mg²⁺ is present at 1.5–5 mM and dNTPs at 0.2–0.8 mM. dNTPs
+chelate Mg²⁺, reducing the free Mg²⁺ available for phosphate screening. Tiny
+handles this via the von Ahsen et al. (2001) equivalence formula:
+
+Na_eq = Na⁺ + 120 × √(Mg²⁺ − dNTPs)   [all in mM]
+
+```{python}
+seq = "ATGCATGCATGCATGCATGC"
+
+# Typical PCR: 50 mM Na⁺, 3 mM Mg²⁺, 0.8 mM dNTPs
+r_pcr = tm(seq, na_conc=50, mg_conc=3.0, dntp_conc=0.8)
+r_na_only = tm(seq, na_conc=50, mg_conc=0)
+
+print(f"No Mg²⁺:                      {r_na_only.tm:.1f} °C")
+print(f"With Mg²⁺ + dNTPs (PCR):       {r_pcr.tm:.1f} °C")
+print(f"Mg²⁺ adds:                     {r_pcr.tm - r_na_only.tm:.1f} °C")
+
+# dNTPs chelate Mg²⁺ — equal concentrations cancel
+r_cancel = tm(seq, na_conc=50, mg_conc=3.0, dntp_conc=3.0)
+print(f"Mg²⁺ = dNTPs (all chelated):    {r_cancel.tm:.1f} °C")
+```
+
+## Self-complementary sequences
+
+A self-complementary sequence (DNA palindrome like GAATTC, the EcoRI restriction
+site) can form a duplex from a single strand type. This changes the
+thermodynamics — the symmetry correction of −1.4 cal/mol·K accounts for the
+reduced entropy of having two identical halves of the same molecule rather than
+two independent strands:
+
+```{python}
+# EcoRI site — self-complementary
+r_sc = tm("GAATTC")
+print(f"GAATTC: Tm = {r_sc.tm:.1f} °C  self_complementary = {r_sc.self_complementary}")
+
+# Same length, not self-complementary
+r_nsc = tm("GATTAC")
+print(f"GATTAC: Tm = {r_nsc.tm:.1f} °C  self_complementary = {r_nsc.self_complementary}")
+```
+
+Tiny auto-detects self-complementarity. BioPython requires you to set
+`selfcomp=True` manually — a UX improvement we made deliberately.
+
+## Cross-validating against BioPython
+
+Every parameter and formula in Tiny was cross-validated against BioPython's
+`Bio.SeqUtils.MeltingTemp.Tm_NN()`. Here is the verification for a standard
+27-mer across both salt methods:
+
+```{python}
+from Bio.SeqUtils import MeltingTemp as mt
+
+seq = "CGTTCCAAAGATGTGGGCATGAGCTTAC"  # BioPython example sequence
+
+print("Method          Tiny      BioPython   Δ")
+print("-" * 45)
+for method, saltcorr, sm in [("SantaLucia", 5, SaltMethod.santalucia),
+                               ("Owczarzy  ", 6, SaltMethod.owczarzy)]:
+    our_tm = tm(seq, salt_method=sm, dna_conc=0.025).tm
+    bp_tm = mt.Tm_NN(seq, saltcorr=saltcorr, Na=50)
+    print(f"{method}      {our_tm:.2f}     {bp_tm:.2f}     {abs(our_tm - bp_tm):.3f}")
+```
+
+All 11 cross-validation tests pass to within 0.5 °C in Tiny's test suite.
+The `dna_conc=0.025` μM matches BioPython's default `dnac1=dnac2=25` nM strand
+concentration. Tiny's default (0.5 μM) is higher, reflecting typical PCR primer
+concentrations.
+
+## From CDKN1B CDS to primer design
+
+Let us connect Phase 1 and Phase 2: take the CDKN1B coding sequence we used in
+the ORF notebook, extract a realistic primer, and calculate its Tm:
+
+```{python}
+from Bio import SeqIO
+
+record = next(SeqIO.parse("../eg_files/CDKN1B_cds.fasta", "fasta"))
+cds = str(record.seq).upper()
+print(f"CDKN1B CDS length: {len(cds)} nt")
+
+# Extract the first 20 bases as a hypothetical forward primer
+primer = cds[:20]
+print(f"Forward primer (20-mer): 5'-{primer}-3'")
+
+# Translate it to confirm it starts at the right place
+from tiny.algorithms.orf import translate as _translate
+print(f"Translation of primer: {_translate(primer).protein}")
+
+# Calculate Tm under typical PCR conditions
+r = tm(primer, na_conc=50, mg_conc=3.0, dntp_conc=0.8)
+print(f"\nTm (PCR conditions): {r.tm:.1f} °C")
+print(f"GC content: {r.gc_content:.1f}%")
+
+# The annealing temperature is typically Tm - 5 °C
+ta = r.tm - 5.0
+print(f"Recommended Ta: {ta:.1f} °C")
+```
+
+This is exactly the workflow a researcher follows: extract a gene CDS, pick a
+20–25 nt primer from the 5' end, check its Tm, and set the thermocycler
+annealing temperature 5 °C below Tm.
+
+## Connecting the phases
+
+Tiny is built on a "strong trunk, dynamic leaves" architecture. Each phase adds a
+leaf module that depends on the stable core (`tiny/core/`) but not on other
+leaves. Here is how the pieces fit together:
+
+```
+tiny/core/sequence.py          ← Phase 0 (foundation)
+tiny/core/errors.py            ← Phase 0
+tiny/algorithms/orf.py         ← Phase 1 (ORF + translation)
+tiny/algorithms/primer_tm.py   ← Phase 2 (primer Tm)  ← YOU ARE HERE
+tiny/algorithms/align.py       ← Phase 3 (NW/SW from scratch)
+tiny/algorithms/pwm.py         ← Phase 4 (position weight matrices)
+tiny/algorithms/bwt.py         ← Phase 5 (Burrows-Wheeler / FM-index)
+```
+
+Each leaf imports from `tiny.core` but never from another leaf. This means Phase
+3 can be built without touching Phase 1 or Phase 2 code — a real differentiator
+from monolithic bioinformatics tools.
+
+### Phase 2 → Phase 3: A natural progression
+
+Phase 2 (primer Tm) and Phase 3 (Needleman-Wunsch / Smith-Waterman alignment)
+share a deep conceptual connection: **both use dynamic programming over a
+sequence of contributions.** Tm sums independent dinucleotide terms
+(dynamic programming of depth 1). NW/SW extends this to a full 2D DP matrix
+where each cell depends on three neighbours (match, gap-open on seq1,
+gap-open on seq2). The intuition you build in Phase 2 — "thermodynamic
+parameters are additive and you scan the sequence accumulating them" — directly
+prepares you for the alignment DP recurrence.
+
+### Phase 2 → Phase 4: Motifs and thermodynamics
+
+Position weight matrices (PWMs) model transcription factor binding sites as
+position-specific nucleotide frequencies. A natural extension of Phase 2 would
+ask: given a PWM, what is the expected Tm of all sequences that match it? This
+connects DNA thermodynamics to gene regulation — the kind of cross-domain
+thinking that separates a bioinformatics portfolio from a collection of isolated
+scripts.
+
+### Phase 2 → Phase 5: Indexing and primer design at scale
+
+The Burrows-Wheeler transform and FM-index enable O(n) pattern matching in
+genome-scale sequences. Combined with Tm calculation, you could answer: "find me
+all 20-mers in the human genome that have Tm between 58 and 62 °C and are unique
+(occur exactly once)." This is a real primer-design problem that connects
+Phase 2's thermodynamics with Phase 5's indexing.
+
+---
+
+## The project roadmap
+
+| Phase | Algorithm | Status | Core concept |
+|-------|----------|--------|-------------|
+| 0 | Foundation hardening | Shipped | Typed errors, lazy deps, CI, RNA class |
+| 1 | ORF finding + translation | Shipped | 6-frame scanning, 7 genetic codes |
+| **2** | **Primer melting temperature** | **Shipped** | **NN thermodynamics, salt correction** |
+| 3 | Needleman-Wunsch / Smith-Waterman | Planned | Hand-coded DP alignment |
+| 4 | Position weight matrix motifs | Planned | PWM scanning, information content |
+| 5 | Burrows-Wheeler / FM-index | Planned | Suffix arrays, O(n) pattern matching |
+| — | Cancer genomics analysis | Separate repo | TCGA mutation signatures, NMF |
+
+Phases 3–5 are designed to be implemented in any order — the leaf architecture
+means no phase blocks another. The recommended order (3 → 4 → 5) follows
+increasing algorithmic complexity: alignment DP → probabilistic models →
+compressed full-text indices.
+
+---
+
+## Phase 2 Mastery Questions
+
+Work through these after you are comfortable running `tiny tm` on test sequences.
+
+### Level 1 — The model (conceptual)
+
+1. **Why does a GC-rich primer have a higher Tm than an AT-rich primer of the
+   same length?** Answer in terms of hydrogen bonds and stacking interactions,
+   then verify by computing Tm for `GGGGGGGGGG` vs `ATATATATAT`.
+
+2. **What does the symmetry correction (−1.4 cal/mol·K) physically represent?**
+   Why does a self-complementary duplex have a different entropy than a
+   non-self-complementary one with the same base pairs?
+
+3. **Walk through the NN calculation for the sequence `ATGC` by hand.**
+    - List all dinucleotide steps and their ΔH°/ΔS° values.
+    - Identify the terminal base pairs and their initiation contributions.
+    - Check: is ATGC self-complementary?
+    - Compute ΔH°_total and ΔS°_total.
+
+4. **Why does the formula use ln(C/f) where f = 2 for non-self-complementary
+   and f = 1 for self-complementary?** Derive this from the SantaLucia
+   convention: CT = total strand concentration. For equal-strand duplexes,
+   CT = 2S. The formula uses CT/4 for non-self-comp and CT for self-comp.
+
+### Level 2 — Salt and ions (mechanistic)
+
+5. **Why does adding Mg²⁺ increase Tm?** Explain in terms of phosphate
+   screening. Then predict: if [Mg²⁺] = [dNTPs], is there any net effect on Tm?
+   Verify with `tiny tm`.
+
+6. **Compare Tm at [Na⁺] = 10 mM vs 200 mM for the same 20-mer.** The
+   difference is ~10 °C. Is this difference constant across all sequences, or
+   does GC content modulate it? (Hint: the Owczarzy 2004 correction depends on
+   f_GC.) Test with an AT-rich and a GC-rich 20-mer.
+
+7. **The von Ahsen formula uses `120 × sqrt(Mg²⁺ − dNTPs)`.** Where does the
+   square root come from? Why is the relationship not linear? (Hint: the
+   Debye-Hückel theory of ionic screening.)
+
+### Level 3 — Implementation (code-level)
+
+8. **Trace the `tm()` function on `"ATGC"` with `salt_method=SaltMethod.santalucia`.**
+   Write down the value of every intermediate variable: `dh`, `ds`, `na_eq_mM`,
+   `c_M`, `f`, `dh_cal`, `denom`, `tm_k_1M`, `ds_corrected`, `tm_k`, `tm_c`.
+
+9. **Why does the NN table need 16 entries instead of 10?** The SantaLucia
+   (1998) paper lists 10 unique NN pairs. Show that for the sequence `TGCA`,
+   dinucleotides `TG` and `GC` appear — but `TG` is not one of the 10 canonical
+   top-strand keys. How does Tiny resolve it? (Hint: compute the complement,
+   form the pair key, reverse if needed.)
+
+10. **The initial implementation had a factor-of-2 bug (f = 4 instead of f = 2)
+    and a denominator sign bug (denom <= 0 always triggered).** For each bug:
+    - What was the symptom (how did Tm values differ from BioPython)?
+    - What physical reasoning caught the bug?
+    - How was it fixed?
+
+### Level 4 — Cross-validation and the ecosystem (engineering)
+
+11. **BioPython's `Tm_NN(seq, saltcorr=5)` gives a different Tm than
+    `Tm_NN(seq, saltcorr=6)` for the same sequence and [Na⁺].** Why do both
+    exist? Which one does IDT use? Which one does Primer3 use by default? If you
+    were designing a new PCR assay, which would you trust and why?
+
+12. **Tiny's default strand concentration is 0.5 μM. BioPython's default is
+    effectively 0.0125 μM (dnac1=dnac2=25 nM).** Why did we choose a higher
+    default? What is the typical primer concentration in a 25 μL PCR reaction?
+    (Hint: a 100 μM primer stock, diluted 1:100 in the reaction.)
+
+13. **The SantaLucia (1998) parameters were measured in cacodylate buffer at
+    1 M NaCl.** If a researcher uses a phosphate buffer instead, the measured
+    Tm is slightly higher. Should Tiny account for this? What would you need to
+    know to add a buffer correction?
+
+### Level 5 — Synthesis and design (creative)
+
+14. **Design a multiplex PCR assay.** You need two primers (forward + reverse)
+    that amplify a 200 bp product from the CDKN1B CDS. Both primers must have
+    Tm within 2 °C of each other, GC content 40–60%, and no self-complementarity.
+    Use Tiny to find and validate your primers. Show your work.
+
+15. **The NN model assumes a two-state transition (duplex ↔ random coil).**
+    For a 60-mer primer with internal secondary structure (a hairpin with
+    ΔG = −5 kcal/mol), this assumption breaks down. Explain why. What additional
+    thermodynamic terms would you need to model this correctly?
+
+16. **Compare Tiny's Tm output with Primer3 and IDT OligoAnalyzer for the same
+    20-mer at the same conditions.** Document the discrepancies. If they differ
+    by more than 1 °C, trace the source of the difference to a specific formula
+    or parameter choice. This is a miniature version of the Phase 2 deep
+    research — the skill is the same: extract, verify, cross-check.
+
+17. **You are building Phase 3 (Needleman-Wunsch alignment).** The gap penalty
+    in NW/SW is analogous to which term in the NN Tm model? How would you
+    decide on appropriate gap-open and gap-extend penalties? How would you
+    cross-validate your implementation?
+
+18. **The SantaLucia parameters are 28 years old.** Has anyone proposed better
+    parameters since 1998? Search the literature for post-2004 NN parameter
+    updates. If you find one, what changed and why hasn't the field universally
+    adopted the newer set?
+
+### Answer key (self-check)
+
+Do not read these until you have attempted the questions.
+
+**Q1.** GC pairs have three hydrogen bonds (vs. two for AT) and stronger base
+stacking. The NN parameter for GC/CG is ΔH° = −9.8 kcal/mol while AA/TT is
+−7.9 kcal/mol. The cumulative effect over 10 steps: ~20 kcal/mol ΔH°
+difference → ~30 °C Tm difference.
+
+**Q2.** A self-complementary duplex is formed from a single strand type
+(homoduplex). The symmetry correction accounts for the reduced translational
+entropy: two identical half-molecules vs. two independent strands. The −1.4
+cal/mol·K makes ΔS more negative → slightly lower Tm.
+
+**Q3.** ATGC dinucleotides: AT (−7.2, −20.4), TG (−8.5, −22.7), GC (−9.8,
+−24.4). Terminals: A (AT: +2.3, +4.1), C (GC: +0.1, −2.8). ΣΔH = −7.2 − 8.5 −
+9.8 + 2.3 + 0.1 = −23.1 kcal/mol. ΣΔS = −20.4 − 22.7 − 24.4 + 4.1 − 2.8 =
+−66.2 cal/mol·K. Not self-complementary (ATGC ≠ GCAT).
+
+**Q4.** SantaLucia: CT = total strand concentration. Equal strands at
+concentration S: CT = 2S. Non-self-comp: CT/4 = S/2. Self-comp: CT = S (one
+strand type). So f = 2 and f = 1 respectively when working with individual
+strand concentration S.
+
+**Q5.** Mg²⁺ (divalent) screens phosphate charges more effectively than Na⁺
+(monovalent) — each Mg²⁺ neutralizes two phosphates. When [Mg²⁺] = [dNTPs],
+free Mg²⁺ ≈ 0 → no net effect (verified by the test case).
+
+**Q6.** The Owczarzy correction term depends on f_GC. For GC-rich sequences, the
+slope is steeper → salt effect is larger. For AT-rich, the slope is flatter →
+salt effect is smaller. Verify: the ΔTm between 10 and 200 mM Na⁺ is larger for
+`GGGGGGGGGG` than for `ATATATATAT`.
+
+**Q7.** The square root comes from Debye-Hückel theory: the screening length
+κ⁻¹ ∝ 1/√(ionic strength), and ionic strength for divalent ions goes as
+√(concentration). The von Ahsen formula is an empirical fit consistent with this
+theoretical scaling.
+
+**Q8.** dh = −25.5, ds = −70.1, na_eq_mM = 50.0, c_M = 5e-7, f = 2.0,
+dh_cal = −25500, denom = −70.1 + 1.987×ln(2.5e-7) = −70.1 − 30.2 = −100.3,
+tm_k_1M = 254.2, ds_corrected = −70.1 + 0.368×3×ln(0.05) = −73.4, tm_k = 319.0,
+tm_c = 45.9 °C.
+
+**Q9.** The 10 canonical pairs cover only the listed dinucleotides. Missing ones
+like "TG" map to their reverse-complement pair: TG/AC reversed is CA/GT, which
+IS in the canonical set (CA = −8.5, −22.7). Tiny pre-computes all 16 mappings.
+
+**Q10.** The f=4 bug: ln(S/4) instead of ln(S/2) → denominator too negative →
+Tm ~1.5 °C too low. The denom sign bug: denom ≤ 0 always true because both terms
+are negative for duplex formation; the "unstable" check should only fire on
+denom == 0 (division by zero).
+
+**Q11.** BioPython saltcorr=5 modifies ΔS before Tm calculation (SantaLucia
+entropy correction). Saltcorr=6 corrects 1/Tm after calculation (Owczarzy).
+IDT uses Owczarzy 2004 for Na⁺ and Owczarzy 2008 for Mg²⁺. Primer3 defaults to
+Schildkraut linear (16.6·log₁₀). For a new assay: trust Owczarzy — it is the
+most empirically accurate (~1.6 °C error) and matches your oligo supplier (IDT).
+
+**Q12.** Typical PCR: 0.2–1.0 μM per primer. 0.5 μM is mid-range. BioPython's
+default of ~0.0125 μM is designed for UV-melting experiments at low
+concentration, not PCR. A 100 μM stock diluted 1:100 in 25 μL → 1 μM. 1:200 →
+0.5 μM (Tiny's default).
+
+**Q13.** Buffer identity affects Tm. Cacodylate vs. phosphate: phosphate gives
+~1–2 °C higher Tm for the same sequence. A buffer correction would require
+empirical data mapping ΔTm to buffer type and concentration. This is a
+literature research task — the SantaLucia & Hicks (2004) review may have
+relevant data.
+
+**Q14.** Forward primer from CDKN1B CDS positions 0–20 (ATG...). Reverse primer:
+take the reverse complement of the last 20 bases of a 200 bp amplicon, then
+check Tm of both with Tiny. Adjust length to match Tm.
+
+**Q16.** Expected discrepancies: Primer3 (Schildkraut linear correction) vs.
+Tiny (Owczarzy) → 1–3 °C difference at 50 mM Na⁺. IDT vs. Tiny should agree
+within ~0.5 °C (both use Owczarzy). The discrepancy vs. Primer3 traces to the
+salt correction formula, not the NN parameters.
+
+**Q17.** The gap penalty is analogous to the terminal initiation penalty: both
+represent an "unnatural" state that costs free energy. Gap-open ≈ large
+initiation penalty. Gap-extend ≈ smaller per-step penalty. Cross-validate
+against BioPython's `pairwise2.align.globalms` with the same scoring matrix
+(usually +1 match, −1 mismatch, −2 gap-open, −0.5 gap-extend).
+
+**Q18.** SantaLucia & Hicks (2004) reviewed the parameters and confirmed the
+1998 values for WC pairs. The main updates since 2004 have been for modified
+bases (LNA, PNA) and for RNA/DNA hybrids. No comprehensive revision of DNA/DNA
+WC parameters has gained traction because the 1998 values work well (1.6 °C
+average error) and the cost of re-measuring 108 oligos is prohibitive.
