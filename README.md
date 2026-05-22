@@ -43,28 +43,36 @@ Tiny is a powerful terminal-based bioinformatics tool designed for DNA sequence 
 - `--explain` flag prints algorithm walk-throughs
 - Companion Quarto notebook for deep educational dives
 
-### 6. Enhanced Feature Analysis
+### 6. Primer Melting Temperature
+- Nearest-neighbour thermodynamics (SantaLucia 1998 unified parameters)
+- Two salt-correction methods: Owczarzy 2004 (default) and SantaLucia 1998
+- Mg2+ and dNTP concentration support (von Ahsen 2001 equivalence)
+- Auto-detection of self-complementary sequences with symmetry correction
+- Cross-validated against BioPython, Primer3, and IDT OligoAnalyzer
+- `--explain` flag prints algorithm walk-through
+
+### 7. Enhanced Feature Analysis
 - Comprehensive feature overview for GenBank files
 - Feature type filtering and counting
 - Customizable feature display limits
 - Detailed qualifier information
 - JSON export for complete feature data
 
-### 7. File Format Support
+### 8. File Format Support
 - FASTA (.fa, .fasta)
 - FASTQ (.fq, .fastq)
 - GenBank (.gb, .gbk, .genbank)
 - EMBL (.embl)
 - JSON output format
 
-### 8. Enhanced Visualization
+### 9. Enhanced Visualization
 - Progress bars for long operations
 - Color-coded output
 - Formatted tables
 - Summary statistics
 - Clear section separators
 
-### 9. Feature Analysis Options
+### 10. Feature Analysis Options
 - `--feature-limit`: Control number of features displayed (0 for all)
 - `--feature-type`: Filter specific feature types(CDS, gene, tRNA, etc.)
 - `--save-features`: Export complete feature data to JSON
@@ -102,11 +110,25 @@ source "$(poetry env info --path)/bin/activate"
 
 For a comprehensive list of examples and use cases, check out the [Examples.md](Examples.md). For install and troubleshooting see [INSTRUCTIONS.md](INSTRUCTIONS.md).
 
-### Version and help
+### Getting Help
+
+Every command supports `--help` for a full option listing with usage examples,
+and `--explain` for a one-paragraph algorithm walk-through with references:
+
+```bash
+tiny --help              # list all commands
+tiny tm --help           # full options + examples for the tm command
+tiny translate --help    # full options + examples for translate
+tiny find-orfs --help    # full options + examples for find-orfs
+
+tiny tm ATGC --explain          # primer Tm algorithm walk-through
+tiny translate ATG --explain    # translation algorithm walk-through
+tiny find-orfs ATG --explain    # ORF-finding algorithm walk-through
+```
+
+### Version
 ```bash
 tiny --version           # print version (e.g. tiny 0.2.0)
-tiny --help              # global help
-tiny analyze --help      # per-command help
 tiny supported-formats   # list supported file formats
 ```
 
@@ -175,6 +197,38 @@ tiny find-orfs ATGAAATAG --min-length 0 --explain
 short walk-through of the algorithm; the full educational write-up lives in
 the companion notebook.
 
+### Primer Melting Temperature
+
+Calculate primer Tm via nearest-neighbour thermodynamics (SantaLucia 1998 parameters):
+
+```sh
+# Basic (Owczarzy 2004 salt correction, matches IDT OligoAnalyzer)
+tiny tm ATGCATGCATGCATGCATGC
+
+# BioPython-compatible salt correction
+tiny tm ATGCATGCATGCATGCATGC --salt santalucia
+
+# PCR conditions with Mg2+ and dNTPs
+tiny tm ATGCATGCATGCATGCATGC --mg 3.0 --dntp 0.8
+
+# Custom concentrations
+tiny tm ATGCATGCATGCATGCATGC --conc-dna 1.0 --conc-na 100
+
+# From file
+tiny tm --input primers.fasta
+
+# Algorithm walk-through
+tiny tm ATGCATGC --explain
+```
+
+Two salt-correction methods are supported:
+- `owczarzy` (default) — Owczarzy et al. (2004), used by IDT OligoAnalyzer. Empirically the most accurate (~1.6 degC average error).
+- `santalucia` — SantaLucia (1998) entropy correction, used by BioPython (saltcorr=5).
+
+Self-complementary sequences (palindromes like GAATTC) are auto-detected and receive
+a symmetry correction. Mg2+ is converted to Na+-equivalent via von Ahsen et al. (2001):
+Na_eq = Na+ + 120 * sqrt(Mg2+ - dNTPs).
+
 ### Rendering the notebooks
 
 The notebooks under `notebooks/` are Quarto documents (`.qmd`). Rendering them
@@ -220,16 +274,25 @@ tiny find-regulatory TATAAAAGGCGGGCCAATATCGATCG
    - No phylogenetic analysis capabilities
    - No support for genome-scale analyses
 
+5. **Tm Calculation Limitations**
+   - Two-state NN model valid for short oligos (<60 nt); accuracy degrades for longer sequences
+   - No mismatch or dangling-end correction (requires complementary sequence input)
+   - dNTP:Mg2+ chelation is approximate (assumed 1:1 stoichiometry)
+   - Salt corrections are empirical fits; accuracy degrades at extreme concentrations (<5 mM or >2 M Na+)
+   - DMSO and formamide corrections not yet supported
+
 ## Tips for using the tool effectively:
 
+- Run `tiny --help` to see all available commands; `tiny <command> --help` for detailed options and examples
+- Try `--explain` on `translate`, `find-orfs`, or `tm` to learn the underlying algorithm with references
 - Validate your input sequences before analysis
 - Use appropriate alignment modes based on your sequences
 - Consider sequence length limitations (max 10,000 bp)
-- Use format-specific information with --format-info flag
+- Use format-specific information with `--format-info` flag
 - Save results to files for later analysis
 - Use file input for multiple sequence analysis
-- Try `--explain` on any command to learn the underlying algorithm
 - Select the correct genetic code table with `--table` when translating non-nuclear sequences
+- For primer Tm, use `--salt owczarzy` (default, matches IDT) or `--salt santalucia` (matches BioPython)
 
 ## Contributing
 
@@ -248,11 +311,11 @@ This project is licensed under the GPL License - see the LICENSE file for detail
 
 ## Project Status
 
-Tiny is under active revival. **Phase 1 complete** — ORF finding and translation
-with 7 NCBI genetic code tables, CLI commands, and a Quarto companion notebook.
-**Phase 0** (foundation hardening: typed errors, lazy heavy deps, CI, RNA class,
-version flag, resource limits) shipped previously. Future planned features:
-- Primer melting temperature (nearest-neighbor)
+Tiny is under active revival. **Phase 1** (ORF finding and translation with 7 NCBI
+genetic code tables) and **Phase 2** (primer melting temperature via nearest-neighbour
+thermodynamics) are complete. **Phase 0** (foundation hardening: typed errors, lazy
+heavy deps, CI, RNA class, version flag, resource limits) shipped previously.
+Future planned features:
 - Needleman-Wunsch / Smith-Waterman from scratch
 - Position weight matrix motifs
 - Burrows-Wheeler transform / FM-index

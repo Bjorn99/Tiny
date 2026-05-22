@@ -246,6 +246,58 @@ tiny find-regulatory CCAATGGCTAGCTAAATATATACGCG
 # TATA Box found at position 13: TATATA
 ```
 
+## Primer Melting Temperature
+
+### Basic Tm Calculation
+```bash
+# Calculate Tm with default settings (Owczarzy 2004, 0.5 uM, 50 mM Na+)
+tiny tm ATGCATGCATGCATGCATGC
+
+# SantaLucia 1998 salt correction (matches BioPython saltcorr=5)
+tiny tm ATGCATGCATGCATGCATGC --salt santalucia
+```
+
+### PCR Conditions
+```bash
+# Typical PCR: 3 mM Mg2+, 0.8 mM dNTPs
+tiny tm ATGCATGCATGCATGCATGC --mg 3.0 --dntp 0.8
+
+# Custom primer concentration
+tiny tm ATGCATGCATGCATGCATGC --conc-dna 1.0
+
+# High-salt buffer
+tiny tm ATGCATGCATGCATGCATGC --conc-na 100 --mg 2.0
+```
+
+### From File
+```bash
+# Read sequence from a FASTA/GenBank file
+tiny tm --input primers.fasta
+```
+
+### Comparing Salt Methods
+```bash
+# Same sequence, different salt corrections
+tiny tm ATGCATGCATGCATGCATGC                    # Owczarzy (default)
+tiny tm ATGCATGCATGCATGCATGC --salt santalucia  # SantaLucia 1998
+
+# With Mg2+, the difference is more pronounced
+tiny tm ATGCATGCATGCATGCATGC --mg 3.0
+tiny tm ATGCATGCATGCATGCATGC --mg 3.0 --salt santalucia
+```
+
+### Self-Complementary Primers
+```bash
+# GAATTC (EcoRI site) is auto-detected as self-complementary
+tiny tm GAATTC
+# Output shows: Self-complementary (symmetry correction applied)
+```
+
+### Algorithm Walk-Through
+```bash
+tiny tm ATGCATGC --explain
+```
+
 ## Real-World Scenarios
 
 ### Scenario 1: Promoter Analysis

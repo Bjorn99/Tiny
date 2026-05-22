@@ -475,7 +475,27 @@ def supported_formats():
     console.print(table)
 
 
-@app.command(name="translate")
+_TRANSLATE_EPILOG = """\b
+Examples:
+
+  tiny translate ATGAAATAG
+      Translate an inline DNA sequence
+
+  tiny translate --input CDKN1B_cds.fasta
+      Translate from a FASTA/GenBank file
+
+  tiny translate ATGAGA --table 2
+      Use vertebrate mitochondrial genetic code
+
+  tiny translate CTATTTCAT --strand -1
+      Translate reverse complement
+
+  tiny translate ATG --explain
+      Print algorithm walk-through
+"""
+
+
+@app.command(name="translate", epilog=_TRANSLATE_EPILOG)
 def translate_cmd(
     sequence: str = typer.Argument(None, help="DNA sequence (or use --input)."),
     input: Path | None = typer.Option(
@@ -532,7 +552,24 @@ def translate_cmd(
     console.print(Panel(result.protein, title=title, border_style="green"))
 
 
-@app.command("find-orfs")
+_FIND_ORFS_EPILOG = """\b
+Examples:
+
+  tiny find-orfs --input CDKN1B_cds.fasta --min-length 100
+      Find ORFs in a FASTA/GenBank file
+
+  tiny find-orfs ATGAAATAG --min-length 0
+      Force reporting of short ORFs (default 100 nt)
+
+  tiny find-orfs ATGCCCTAA --min-length 0 --table 6
+      Use ciliate nuclear genetic code (only TGA is stop)
+
+  tiny find-orfs ATGAAATAG --min-length 0 --explain
+      Print algorithm walk-through
+"""
+
+
+@app.command("find-orfs", epilog=_FIND_ORFS_EPILOG)
 def find_orfs_cmd(
     sequence: str = typer.Argument(None, help="DNA sequence (or use --input)."),
     input: Path | None = typer.Option(
@@ -596,6 +633,108 @@ def find_orfs_cmd(
             orf.protein if len(orf.protein) <= 60 else orf.protein[:57] + "...",
         )
     console.print(tbl)
+
+
+_TM_EPILOG = """\b
+Examples:
+
+  tiny tm ATGCATGCATGCATGCATGC
+      Owczarzy 2004 salt correction (default, matches IDT)
+
+  tiny tm ATGCATGCATGCATGCATGC --salt santalucia
+      SantaLucia 1998 entropy correction (matches BioPython)
+
+  tiny tm ATGCATGCATGCATGCATGC --mg 3.0 --dntp 0.8
+      PCR conditions with Mg2+ and dNTPs
+
+  tiny tm ATGCATGCATGCATGCATGC --conc-dna 1.0 --conc-na 100
+      Custom strand concentration and salt
+
+  tiny tm --input primers.fasta
+      Read sequence from a FASTA/GenBank file
+
+  tiny tm ATGCATGC --explain
+      Print algorithm walk-through with references
+"""
+
+
+@app.command(name="tm", epilog=_TM_EPILOG)
+def tm_cmd(
+    sequence: str = typer.Argument(None, help="DNA sequence (or use --input)."),
+    input: Path | None = typer.Option(
+        None, "--input", "-i", help="Path to a FASTA/GenBank/EMBL file."
+    ),
+    conc_dna: float = typer.Option(
+        0.5, "--conc-dna", "-c", help="Strand concentration in μM (default 0.5)."
+    ),
+    conc_na: float = typer.Option(
+        50.0, "--conc-na", "--na", help="Monovalent cation (Na⁺) in mM (default 50)."
+    ),
+    conc_mg: float = typer.Option(0.0, "--mg", help="Mg²⁺ concentration in mM."),
+    conc_dntp: float = typer.Option(0.0, "--dntp", help="dNTP concentration in mM."),
+    salt: str = typer.Option(
+        "owczarzy", "--salt", help="Salt correction: 'owczarzy' (default) or 'santalucia'."
+    ),
+    explain: bool = typer.Option(False, "--explain", help="Print algorithm walk-through."),
+):
+    """Calculate primer melting temperature (nearest-neighbour model)."""
+    from tiny.algorithms.primer_tm import SaltMethod, tm
+    from tiny.core.errors import InvalidSequenceError
+    from tiny.core.sequence import DNASequence
+
+    if explain:
+        from tiny.algorithms.primer_tm_explain import TM_EXPLANATION
+
+        console.print(Panel(TM_EXPLANATION, title="How tm works", border_style="cyan"))
+
+    if sequence is None and input is None:
+        console.print("[red]Provide a sequence argument or --input file.[/red]")
+        raise typer.Exit(code=2)
+
+    if input is not None:
+        from tiny.core.formats import FormatHandler
+
+        records = FormatHandler.read_file(input)
+        dna = records[0].sequence
+    else:
+        dna = sequence
+
+    try:
+        DNASequence(dna)
+    except InvalidSequenceError as e:
+        console.print(f"[red]Invalid sequence:[/red] {e}")
+        raise typer.Exit(code=1) from e
+
+    try:
+        method = SaltMethod(salt)
+    except ValueError:
+        console.print(f"[red]Unknown salt method '{salt}'. Use 'owczarzy' or 'santalucia'.[/red]")
+        raise typer.Exit(code=2) from None
+
+    result = tm(
+        dna,
+        dna_conc=conc_dna,
+        na_conc=conc_na,
+        mg_conc=conc_mg,
+        dntp_conc=conc_dntp,
+        salt_method=method,
+    )
+
+    if result.warnings:
+        for w in result.warnings:
+            console.print(f"[yellow]Warning:[/yellow] {w}")
+
+    # Build a Rich panel with the result
+    lines = [
+        f"[bold green]Tm = {result.tm} °C[/bold green]",
+        f"Method: {result.salt_method}",
+        f"GC content: {result.gc_content}%",
+    ]
+    if result.self_complementary:
+        lines.append("[dim]Self-complementary (symmetry correction applied)[/dim]")
+    lines.append(f"[dim]ΔH° = {result.dh} kcal/mol  |  ΔS° = {result.ds} cal/mol·K[/dim]")
+
+    console.print(Panel("\n".join(lines), title="Melting Temperature", border_style="green"))
 
 
 if __name__ == "__main__":

@@ -102,6 +102,9 @@ Once activated, just run `tiny ...` directly. `deactivate` exits.
 - `tiny align` — global / local / semi-global alignment
 - `tiny find-motifs` — fixed-length motif discovery
 - `tiny find-regulatory` — TATA / GC / CAAT boxes + palindromes
+- `tiny translate` — DNA to protein translation (7 genetic code tables)
+- `tiny find-orfs` — open reading frame detection (6-frame scanning)
+- `tiny tm` — primer melting temperature (nearest-neighbour thermodynamics)
 - `tiny supported-formats` — format reference
 
 See [Examples.md](Examples.md) for worked examples.
@@ -234,6 +237,8 @@ The `.github/workflows/ci.yml` workflow runs on push and PR: a core matrix (no e
 | `tiny/core/advanced.py` | Alignment, motif finding, regulatory elements |
 | `tiny/core/formats.py` | FASTA/FASTQ/GenBank/EMBL/SAM-BAM readers |
 | `tiny/core/errors.py` | Typed exception hierarchy |
+| `tiny/algorithms/orf.py` | ORF finding + translation (Phase 1) |
+| `tiny/algorithms/primer_tm.py` | Primer melting temperature (Phase 2) |
 | `tests/` | Pytest suite (mark `quick` for fast tests) |
 | `docs/superpowers/` | Design spec + Phase plans |
 | `eg_files/` | Example sequences for trying things out |
